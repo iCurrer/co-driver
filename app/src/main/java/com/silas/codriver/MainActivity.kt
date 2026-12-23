@@ -10,7 +10,9 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import java.util.concurrent.Executors
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.app.ActivityCompat
@@ -24,9 +26,13 @@ import androidx.core.content.ContextCompat
 class MainActivity : AppCompatActivity() {
 
     private lateinit var previewView: PreviewView
+    private lateinit var overlayView: OverlayView
     private lateinit var statusView: TextView
     private val beeper = Beeper()
     private val engine = AlertEngine()
+    private val tracker = Tracker()
+    private val detector: Detector = NoOpDetector()
+    private val analysisExecutor = Executors.newSingleThreadExecutor()
     private var selfTestStep = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,6 +43,14 @@ class MainActivity : AppCompatActivity() {
         previewView = PreviewView(this)
         root.addView(
             previewView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        overlayView = OverlayView(this)
+        root.addView(
+            overlayView,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -88,8 +102,27 @@ class MainActivity : AppCompatActivity() {
             val preview = Preview.Builder().build().also {
                 it.surfaceProvider = previewView.surfaceProvider
             }
+            val analysis = ImageAnalysis.Builder()
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+            analysis.setAnalyzer(analysisExecutor) { image ->
+                try {
+                    val now = System.currentTimeMillis()
+                    val tracked = tracker.update(detector.detect(image), now)
+                    val events = engine.onFrame(tracked, now)
+                    events.forEach { beeper.alert(it) }
+                    overlayView.update(
+                        tracked,
+                        events.associate { it.trackId to it.level }
+                    )
+                } finally {
+                    image.close()
+                }
+            }
             provider.unbindAll()
-            provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview)
+            provider.bindToLifecycle(
+                this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis
+            )
             statusView.text = "瞭望哨 · 预览中（点按屏幕试听警报声）"
         }, ContextCompat.getMainExecutor(this))
     }
@@ -111,6 +144,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         beeper.release()
+        detector.close()
+        analysisExecutor.shutdown()
         super.onDestroy()
     }
 }
