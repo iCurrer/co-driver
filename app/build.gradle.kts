@@ -3,6 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val enableNative = providers.gradleProperty("enableNative")
+    .map { it.toBoolean() }
+    .getOrElse(false)
+
 android {
     namespace = "com.silas.codriver"
     compileSdk = 34
@@ -13,6 +17,22 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "0.1.0"
+
+        if (enableNative) {
+            ndk {
+                abiFilters.add("arm64-v8a")
+            }
+        }
+    }
+
+    if (enableNative) {
+        ndkVersion = "30.0.16248370"
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/jni/CMakeLists.txt")
+                version = "3.22.1"
+            }
+        }
     }
 
     buildTypes {
@@ -20,10 +40,12 @@ android {
             isMinifyEnabled = false
         }
     }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
     kotlinOptions {
         jvmTarget = "17"
     }
