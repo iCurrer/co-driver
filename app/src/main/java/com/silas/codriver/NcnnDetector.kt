@@ -2,79 +2,160 @@ package com.silas.codriver
 
 import android.content.res.AssetManager
 import androidx.camera.core.ImageProxy
+import java.nio.ByteBuffer
 
-/**
- * NCNN + YOLO11n 检测器骨架。
- *
- * 状态：native 库与模型文件尚未就绪（见 docs/NCNN_INTEGRATION.md 清单），
- * [detect] 暂时返回空列表，流水线行为与 NoOpDetector 一致。
- * TODO: 模型放入 assets/yolo11n.ncnn.param|.bin、native 库 libcodriver.so
- * 编译就绪后，在 init 中加载并走 nativeDetect。
- */
+/** NCNN + YOLO11n detector. Native returns normalized [class, score, l, t, r, b, lightColor] rows. */
 class NcnnDetector(assetManager: AssetManager) : Detector {
 
-    private val nativeReady: Boolean = try {
-        System.loadLibrary("codriver")
-        nativeInit(assetManager)
-    } catch (e: UnsatisfiedLinkError) {
-        false // native 库未就绪，骨架阶段正常
+    val isReady: Boolean
+
+    init {
+        isReady = try {
+            System.loadLibrary("codriver")
+            nativeInit(assetManager)
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        }
     }
 
     override fun detect(image: ImageProxy): List<Detection> {
-        if (!nativeReady) return emptyList()
-        // TODO: YUV_420_888 三平面打包后传 native，或 native 侧直接读 ImageProxy 的
-        // native 句柄；当前骨架不做帧数据搬运，避免半成品误报。
+        if (!isReady) return emptyList()
+        val frame = image.toNv21() ?: return emptyList()
         val raw = nativeDetect(
-            image.width, image.height, image.imageInfo.rotationDegrees
+            frame.bytes,
+            frame.width,
+            frame.height,
+            image.imageInfo.rotationDegrees,
         ) ?: return emptyList()
         return postProcess(raw)
     }
 
     override fun close() {
-        if (nativeReady) nativeRelease()
+        if (isReady) nativeRelease()
     }
 
-    // ---- JNI 声明（native 侧待实现，见 docs/NCNN_INTEGRATION.md） ----
-
-    /** 加载 assets 中的 yolo11n.ncnn.param/.bin，成功返回 true。 */
     private external fun nativeInit(assetManager: AssetManager): Boolean
-
-    /**
-     * 对当前帧推理，返回候选框扁平数组，每框 6 个 float：
-     * [cocoClassId, confidence, left, top, right, bottom]，坐标已归一化 0..1。
-     * NMS 不在 native 做，交给 [postProcess]。
-     */
-    private external fun nativeDetect(width: Int, height: Int, rotation: Int): FloatArray?
-
+    private external fun nativeDetect(
+        nv21: ByteArray,
+        width: Int,
+        height: Int,
+        rotation: Int,
+    ): FloatArray?
     private external fun nativeRelease()
 
+    private data class Nv21Frame(val bytes: ByteArray, val width: Int, val height: Int)
+
+    private fun ImageProxy.toNv21(): Nv21Frame? {
+        if (planes.size < 3) return null
+
+        // NV21 and OpenCV's YUV2RGB_NV21 conversion require even dimensions.
+        val frameWidth = width and -2
+        val frameHeight = height and -2
+        if (frameWidth < 2 || frameHeight < 2) return null
+
+        val yPlane = planes[0]
+        val uPlane = planes[1]
+        val vPlane = planes[2]
+        val bytes = ByteArray(frameWidth * frameHeight * 3 / 2)
+        val chromaWidth = frameWidth / 2
+        val chromaHeight = frameHeight / 2
+        val chromaOffset = frameWidth * frameHeight
+
+        return try {
+            copyPlane(
+                yPlane.buffer, yPlane.rowStride, yPlane.pixelStride,
+                frameWidth, frameHeight, bytes, 0,
+            )
+            // NV21 stores V then U for each 2x2 luma block. CameraX exposes U and V
+            // as separate planes even when their underlying storage is interleaved.
+            copyInterleavedChroma(
+                vPlane.buffer, vPlane.rowStride, vPlane.pixelStride,
+                uPlane.buffer, uPlane.rowStride, uPlane.pixelStride,
+                chromaWidth, chromaHeight, bytes, chromaOffset,
+            )
+            Nv21Frame(bytes, frameWidth, frameHeight)
+        } catch (_: IndexOutOfBoundsException) {
+            null
+        }
+    }
+
+    private fun copyPlane(
+        source: ByteBuffer,
+        rowStride: Int,
+        pixelStride: Int,
+        width: Int,
+        height: Int,
+        destination: ByteArray,
+        destinationOffset: Int,
+    ) {
+        val base = source.position()
+        var out = destinationOffset
+        for (row in 0 until height) {
+            val rowStart = base + row * rowStride
+            for (column in 0 until width) {
+                destination[out++] = source.get(rowStart + column * pixelStride)
+            }
+        }
+    }
+
+    private fun copyInterleavedChroma(
+        v: ByteBuffer,
+        vRowStride: Int,
+        vPixelStride: Int,
+        u: ByteBuffer,
+        uRowStride: Int,
+        uPixelStride: Int,
+        width: Int,
+        height: Int,
+        destination: ByteArray,
+        destinationOffset: Int,
+    ) {
+        val vBase = v.position()
+        val uBase = u.position()
+        var out = destinationOffset
+        for (row in 0 until height) {
+            val vRowStart = vBase + row * vRowStride
+            val uRowStart = uBase + row * uRowStride
+            for (column in 0 until width) {
+                destination[out++] = v.get(vRowStart + column * vPixelStride)
+                destination[out++] = u.get(uRowStart + column * uPixelStride)
+            }
+        }
+    }
+
     companion object {
-        /** COCO 类别 → 瞭望哨目标类别；不在表内的类别直接丢弃。 */
         private val COCO_MAP: Map<Int, TargetClass> = mapOf(
-            0 to TargetClass.PERSON,       // person
-            1 to TargetClass.TWO_WHEELER,  // bicycle
-            2 to TargetClass.CAR,          // car
-            3 to TargetClass.TWO_WHEELER,  // motorcycle
-            5 to TargetClass.CAR,          // bus
-            7 to TargetClass.CAR,          // truck
-            9 to TargetClass.TRAFFIC_LIGHT // traffic light
+            0 to TargetClass.PERSON,
+            1 to TargetClass.TWO_WHEELER,
+            2 to TargetClass.CAR,
+            3 to TargetClass.TWO_WHEELER,
+            5 to TargetClass.CAR,
+            7 to TargetClass.CAR,
+            9 to TargetClass.TRAFFIC_LIGHT,
         )
 
+        // Keep the detector's existing confidence and class-wise NMS thresholds.
         private const val CONF_THRESHOLD = 0.35f
         private const val NMS_IOU_THRESHOLD = 0.45f
+        private const val VALUES_PER_DETECTION = 7
 
-        /**
-         * 后处理：置信度过滤 → 类别映射 → 同类 NMS。
-         * 纯 Kotlin，可单测。trackId 先填 0，由 Tracker 分配。
-         * TODO: 红绿灯颜色判定（裁剪灯框看色）后填 lightColor。
-         */
         fun postProcess(raw: FloatArray): List<Detection> {
             val candidates = ArrayList<Detection>()
             var i = 0
-            while (i + 6 <= raw.size) {
+            while (i + VALUES_PER_DETECTION <= raw.size) {
                 val cls = COCO_MAP[raw[i].toInt()]
                 val conf = raw[i + 1]
                 if (cls != null && conf >= CONF_THRESHOLD) {
+                    val lightColor = if (cls == TargetClass.TRAFFIC_LIGHT) {
+                        when (raw[i + 6].toInt()) {
+                            1 -> "red"
+                            2 -> "yellow"
+                            3 -> "green"
+                            else -> null
+                        }
+                    } else {
+                        null
+                    }
                     candidates += Detection(
                         trackId = 0,
                         cls = cls,
@@ -83,14 +164,14 @@ class NcnnDetector(assetManager: AssetManager) : Detector {
                         right = raw[i + 4].coerceIn(0f, 1f),
                         bottom = raw[i + 5].coerceIn(0f, 1f),
                         confidence = conf,
+                        lightColor = lightColor,
                     )
                 }
-                i += 6
+                i += VALUES_PER_DETECTION
             }
             return nms(candidates)
         }
 
-        /** 同类非极大值抑制：按置信度降序，IoU 超阈值的低分框丢弃。 */
         fun nms(dets: List<Detection>): List<Detection> {
             val sorted = dets.sortedByDescending { it.confidence }
             val kept = ArrayList<Detection>()
@@ -103,11 +184,13 @@ class NcnnDetector(assetManager: AssetManager) : Detector {
         }
 
         private fun iou(a: Detection, b: Detection): Float {
-            val l = maxOf(a.left, b.left); val t = maxOf(a.top, b.top)
-            val r = minOf(a.right, b.right); val bo = minOf(a.bottom, b.bottom)
-            val inter = maxOf(0f, r - l) * maxOf(0f, bo - t)
-            val union = a.area + b.area - inter
-            return if (union > 0f) inter / union else 0f
+            val left = maxOf(a.left, b.left)
+            val top = maxOf(a.top, b.top)
+            val right = minOf(a.right, b.right)
+            val bottom = minOf(a.bottom, b.bottom)
+            val intersection = maxOf(0f, right - left) * maxOf(0f, bottom - top)
+            val union = a.area + b.area - intersection
+            return if (union > 0f) intersection / union else 0f
         }
     }
 }

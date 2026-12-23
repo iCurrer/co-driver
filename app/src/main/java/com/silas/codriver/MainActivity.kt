@@ -12,32 +12,29 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
-import java.util.concurrent.Executors
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import java.util.concurrent.Executors
 
-/**
- * 瞭望哨主界面：全屏摄像头预览 + 状态条。
- * 当前版本：预览 + 警报声自检（点按屏幕依次试听三级警报）。
- * 下一步：NCNN YOLO 检测接入，检测框喂给 AlertEngine。
- */
+/** 瞭望哨主界面：全屏摄像头预览、NCNN 检测、分级警报和状态条。 */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var previewView: PreviewView
     private lateinit var overlayView: OverlayView
     private lateinit var statusView: TextView
+    private lateinit var detector: NcnnDetector
     private val beeper = Beeper()
     private val engine = AlertEngine()
     private val tracker = Tracker()
-    private val detector: Detector = NoOpDetector()
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private var selfTestStep = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        detector = NcnnDetector(assets)
 
         val root = FrameLayout(this)
         previewView = PreviewView(this)
@@ -45,19 +42,19 @@ class MainActivity : AppCompatActivity() {
             previewView,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
         )
         overlayView = OverlayView(this)
         root.addView(
             overlayView,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
         )
         statusView = TextView(this).apply {
-            text = "瞭望哨 · 检测接入中（点按屏幕试听警报声）"
+            text = if (detector.isReady) "瞭望哨 · 模型就绪" else "瞭望哨 · 模型不可用"
             setTextColor(Color.WHITE)
             textSize = 16f
             setBackgroundColor(0x66000000)
@@ -68,8 +65,8 @@ class MainActivity : AppCompatActivity() {
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            )
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+            ),
         )
         setContentView(root)
 
@@ -100,7 +97,7 @@ class MainActivity : AppCompatActivity() {
         future.addListener({
             val provider = future.get()
             val preview = Preview.Builder().build().also {
-                it.surfaceProvider = previewView.surfaceProvider
+                it.setSurfaceProvider(previewView.surfaceProvider)
             }
             val analysis = ImageAnalysis.Builder()
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -113,7 +110,7 @@ class MainActivity : AppCompatActivity() {
                     events.forEach { beeper.alert(it) }
                     overlayView.update(
                         tracked,
-                        events.associate { it.trackId to it.level }
+                        events.associate { it.trackId to it.level },
                     )
                 } finally {
                     image.close()
@@ -121,9 +118,13 @@ class MainActivity : AppCompatActivity() {
             }
             provider.unbindAll()
             provider.bindToLifecycle(
-                this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis
+                this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis,
             )
-            statusView.text = "瞭望哨 · 预览中（点按屏幕试听警报声）"
+            statusView.text = if (detector.isReady) {
+                "瞭望哨 · 检测运行中（点按屏幕试听警报声）"
+            } else {
+                "瞭望哨 · 模型不可用（点按屏幕试听警报声）"
+            }
         }, ContextCompat.getMainExecutor(this))
     }
 
@@ -136,9 +137,9 @@ class MainActivity : AppCompatActivity() {
             AlertEvent(HazardKind.FRONT_CAR, AlertLevel.URGENT, 0),
         )
         val labels = listOf("提示音（绿灯）", "警告双滴（行人）", "紧急连滴（行人高音）", "紧急连滴（前车低音）")
-        val i = selfTestStep % events.size
-        beeper.alert(events[i])
-        statusView.text = "试听：${labels[i]}"
+        val index = selfTestStep % events.size
+        beeper.alert(events[index])
+        statusView.text = "试听：${labels[index]}"
         selfTestStep++
     }
 
