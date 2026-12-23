@@ -1,0 +1,164 @@
+package com.silas.codriver
+
+/**
+ * 瞭望哨警报逻辑核心。
+ *
+ * 输入是检测器逐帧输出的目标框（归一化坐标 0..1），输出是警报事件。
+ * 原则：默认沉默，只报状态变化；等级升级立即报，降级不报；同级有冷却。
+ * 纯逻辑、无 Android 依赖，可在 JVM 上用录制好的检测序列回放单测。
+ */
+
+enum class TargetClass { PERSON, CAR, TWO_WHEELER, TRAFFIC_LIGHT }
+
+enum class AlertLevel { INFO, WARNING, URGENT }
+
+enum class HazardKind { PEDESTRIAN, FRONT_CAR, TWO_WHEELER, GREEN_LIGHT }
+
+data class Detection(
+    val trackId: Int,
+    val cls: TargetClass,
+    /** 归一化框：left/top/right/bottom 均在 0..1 */
+    val left: Float, val top: Float, val right: Float, val bottom: Float,
+    val confidence: Float,
+    /** 红绿灯颜色状态，仅 TRAFFIC_LIGHT 使用："red"/"green"/"yellow"/null */
+    val lightColor: String? = null,
+) {
+    val centerX get() = (left + right) / 2f
+    val width get() = right - left
+    val area get() = width * (bottom - top)
+}
+
+data class AlertEvent(val kind: HazardKind, val level: AlertLevel, val trackId: Int)
+
+class AlertEngine(
+    /** 车道带：画面中央区域，行人进入即视为在车道内 */
+    private val laneLeft: Float = 0.30f,
+    private val laneRight: Float = 0.70f,
+    /** 行人横向速度阈值（归一化坐标/秒），朝向车道中心超过此值视为横穿意图 */
+    private val pedestrianApproachSpeed: Float = 0.06f,
+    /** 前车框面积相对增长率阈值（/秒），超过视为快速接近 */
+    private val carAreaGrowthRate: Float = 0.55f,
+    private val carAreaGrowthUrgentRate: Float = 1.10f,
+    /** 同一目标同级警报冷却（毫秒） */
+    private val cooldownMs: Long = 2_500,
+) {
+    private data class TrackState(
+        var lastSeenMs: Long,
+        var lastCenterX: Float,
+        var lastArea: Float,
+        var lastLevel: AlertLevel? = null,
+        var lastAlertMs: Long = 0,
+    )
+
+    private val tracks = mutableMapOf<Int, TrackState>()
+    private var lastLightColor: String? = null
+    private var lastGreenAlertMs: Long = 0
+
+    /** 处理一帧检测，返回本帧应发出的警报（通常为空）。 */
+    fun onFrame(detections: List<Detection>, nowMs: Long): List<AlertEvent> {
+        val events = mutableListOf<AlertEvent>()
+        val seen = mutableSetOf<Int>()
+
+        for (det in detections) {
+            seen += det.trackId
+            when (det.cls) {
+                TargetClass.PERSON -> checkPedestrian(det, nowMs)?.let(events::add)
+                TargetClass.CAR -> checkFrontCar(det, nowMs)?.let(events::add)
+                TargetClass.TWO_WHEELER -> checkTwoWheeler(det, nowMs)?.let(events::add)
+                TargetClass.TRAFFIC_LIGHT -> checkLight(det, nowMs)?.let(events::add)
+            }
+        }
+
+        // 清理消失超过 1.5 秒的轨迹，避免 ID 复用串扰
+        tracks.entries.removeAll { nowMs - it.value.lastSeenMs > 1_500 }
+        return events
+    }
+
+    private fun state(det: Detection, nowMs: Long): TrackState =
+        tracks.getOrPut(det.trackId) { TrackState(nowMs, det.centerX, det.area) }
+
+    /** 是否应发出该等级警报：升级立即发，同级过冷却才发，降级不发。 */
+    private fun shouldAlert(st: TrackState, level: AlertLevel, nowMs: Long): Boolean {
+        val last = st.lastLevel
+        val fire = when {
+            last == null -> true
+            level.ordinal > last.ordinal -> true
+            level.ordinal == last.ordinal -> nowMs - st.lastAlertMs >= cooldownMs
+            else -> false
+        }
+        if (fire) {
+            st.lastLevel = level
+            st.lastAlertMs = nowMs
+        }
+        return fire
+    }
+
+    private fun checkPedestrian(det: Detection, nowMs: Long): AlertEvent? {
+        val st = state(det, nowMs)
+        val dt = ((nowMs - st.lastSeenMs).coerceAtLeast(1)) / 1000f
+        val vx = (det.centerX - st.lastCenterX) / dt
+        val inLane = det.centerX in laneLeft..laneRight
+        // 朝向车道中心移动：左侧行人向右走，或右侧行人向左走
+        val approaching = (det.centerX < 0.5f && vx > pedestrianApproachSpeed) ||
+            (det.centerX > 0.5f && vx < -pedestrianApproachSpeed)
+
+        val level = when {
+            inLane && det.bottom > 0.45f -> AlertLevel.URGENT   // 已在车道内且够近
+            inLane || approaching -> AlertLevel.WARNING
+            else -> null
+        }
+        st.lastSeenMs = nowMs; st.lastCenterX = det.centerX; st.lastArea = det.area
+        if (level == null) { st.lastLevel = null; return null }
+        return if (shouldAlert(st, level, nowMs))
+            AlertEvent(HazardKind.PEDESTRIAN, level, det.trackId) else null
+    }
+
+    private fun checkFrontCar(det: Detection, nowMs: Long): AlertEvent? {
+        val st = state(det, nowMs)
+        val dt = ((nowMs - st.lastSeenMs).coerceAtLeast(1)) / 1000f
+        // 只关心本车道正前方的前车
+        val inLane = det.centerX in laneLeft..laneRight
+        val growth = if (st.lastArea > 0f) (det.area - st.lastArea) / st.lastArea / dt else 0f
+
+        val level = when {
+            !inLane -> null
+            growth > carAreaGrowthUrgentRate -> AlertLevel.URGENT
+            growth > carAreaGrowthRate -> AlertLevel.WARNING
+            else -> null
+        }
+        st.lastSeenMs = nowMs; st.lastCenterX = det.centerX; st.lastArea = det.area
+        if (level == null) { st.lastLevel = null; return null }
+        return if (shouldAlert(st, level, nowMs))
+            AlertEvent(HazardKind.FRONT_CAR, level, det.trackId) else null
+    }
+
+    private fun checkTwoWheeler(det: Detection, nowMs: Long): AlertEvent? {
+        val st = state(det, nowMs)
+        val dt = ((nowMs - st.lastSeenMs).coerceAtLeast(1)) / 1000f
+        val vx = (det.centerX - st.lastCenterX) / dt
+        val approaching = (det.centerX < 0.5f && vx > pedestrianApproachSpeed * 1.5f) ||
+            (det.centerX > 0.5f && vx < -pedestrianApproachSpeed * 1.5f)
+        val inLane = det.centerX in laneLeft..laneRight
+
+        val level = when {
+            inLane && det.bottom > 0.5f -> AlertLevel.URGENT
+            approaching || inLane -> AlertLevel.WARNING
+            else -> null
+        }
+        st.lastSeenMs = nowMs; st.lastCenterX = det.centerX; st.lastArea = det.area
+        if (level == null) { st.lastLevel = null; return null }
+        return if (shouldAlert(st, level, nowMs))
+            AlertEvent(HazardKind.TWO_WHEELER, level, det.trackId) else null
+    }
+
+    private fun checkLight(det: Detection, nowMs: Long): AlertEvent? {
+        val color = det.lightColor ?: return null
+        val prev = lastLightColor
+        lastLightColor = color
+        // 红→绿才提示，且 10 秒内不重复
+        return if (prev == "red" && color == "green" && nowMs - lastGreenAlertMs > 10_000) {
+            lastGreenAlertMs = nowMs
+            AlertEvent(HazardKind.GREEN_LIGHT, AlertLevel.INFO, det.trackId)
+        } else null
+    }
+}
