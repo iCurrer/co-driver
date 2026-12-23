@@ -52,7 +52,7 @@ class AlertEngine(
 
     private val tracks = mutableMapOf<Int, TrackState>()
     private var lastLightColor: String? = null
-    private var lastGreenAlertMs: Long = 0
+    private var lastGreenAlertMs: Long = -10_001
 
     /** 处理一帧检测，返回本帧应发出的警报（通常为空）。 */
     fun onFrame(detections: List<Detection>, nowMs: Long): List<AlertEvent> {
