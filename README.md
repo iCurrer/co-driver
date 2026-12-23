@@ -15,7 +15,7 @@
 
 ## 构建
 
-Android native 构建需要 JDK 17、Gradle 8.9、Android SDK 34、NDK 27.2.12479018、CMake 3.22.1。仓库的 `.github/workflows/build.yml` 在 master 有 push 时下载固定版本的 ncnn Android Vulkan 和 OpenCV Mobile 库，执行：
+Android native 构建需要 JDK 17、Gradle 8.9、Android SDK 34、NDK 30.0.16248370、CMake 3.22.1。仓库的 `.github/workflows/build.yml` 在 master 有 push 时下载固定版本的 ncnn Android Vulkan 和 OpenCV Mobile 库，执行：
 
 ```bash
 gradle testDebugUnitTest -PenableNative=true
