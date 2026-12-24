@@ -1,0 +1,51 @@
+name: Android debug APK
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  assemble-debug:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ''
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.9'
+          cache-provider: basic
+      - name: Install Android build tools
+        run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0' 'ndk;30.0.16248370' 'cmake;3.22.1'
+      - name: Download native dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/jni
+          curl -fL --retry 3 -o /tmp/ncnn-20261020-android-vulkan.zip https://github.com/Tencent/ncnn/releases/download/20261020/ncnn-20261020-android-vulkan.zip
+          echo '6e0c5f9b397faf32b923de2ef6210af9bf375851869dceff06a8005331981086  /tmp/ncnn-20261020-android-vulkan.zip' | sha256sum --check
+          curl -fL --retry 3 -o /tmp/opencv-mobile-2.4.13.7-android.zip https://github.com/nihui/opencv-mobile/releases/download/v38/opencv-mobile-2.4.13.7-android.zip
+          echo 'eac29efcea1acd0f95c6abaf2cea2edd895f8b8d32c02c9f6899056e1da02a41  /tmp/opencv-mobile-2.4.13.7-android.zip' | sha256sum --check
+          unzip -q /tmp/ncnn-20261020-android-vulkan.zip -d app/src/main/jni
+          unzip -q /tmp/opencv-mobile-2.4.13.7-android.zip -d app/src/main/jni
+      - name: Run JVM unit tests
+        run: gradle testDebugUnitTest -PenableNative=true --no-daemon --stacktrace
+      - name: Build debug APK with native detector
+        run: gradle assembleDebug -PenableNative=true --no-daemon --stacktrace
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: co-driver-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
