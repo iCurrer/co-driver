@@ -1,0 +1,8 @@
+.gradle/
+.idea/
+local.properties
+**/build/
+**/.cxx/
+.kotlin/
+app/src/main/jni/ncnn-*-android-vulkan/
+app/src/main/jni/opencv-mobile-*-android/
