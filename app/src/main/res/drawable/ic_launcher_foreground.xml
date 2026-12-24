@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- 瞭望哨：眼睛 + 车道 -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M54,30 C38,30 24,42 18,54 C24,66 38,78 54,78 C70,78 84,66 90,54 C84,42 70,30 54,30 Z"/>
+    <path android:fillColor="#0B3D5C"
+        android:pathData="M54,42 m-12,0 a12,12 0 1,0 24,0 a12,12 0 1,0 -24,0"/>
+    <path android:fillColor="#FFC107"
+        android:pathData="M54,48 m-6,0 a6,6 0 1,0 12,0 a6,6 0 1,0 -12,0"/>
+</vector>

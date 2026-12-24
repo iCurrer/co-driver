@@ -3,9 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// NCNN native 编译开关：默认关（无 NDK/库也能编译纯 Kotlin 版）。
+// 库与模型就绪后用 -PenableNative=true 打开，见 docs/NCNN_INTEGRATION.md。
 val enableNative = providers.gradleProperty("enableNative")
-    .map { it.toBoolean() }
-    .getOrElse(false)
+    .map { it.toBoolean() }.getOrElse(false)
 
 android {
     namespace = "com.silas.codriver"
@@ -17,21 +18,14 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "0.1.0"
-
         if (enableNative) {
-            ndk {
-                abiFilters.add("arm64-v8a")
-            }
+            ndk { abiFilters += listOf("arm64-v8a") }
         }
     }
 
     if (enableNative) {
-        ndkVersion = "30.0.16248370"
         externalNativeBuild {
-            cmake {
-                path = file("src/main/jni/CMakeLists.txt")
-                version = "3.22.1"
-            }
+            cmake { path = file("src/main/jni/CMakeLists.txt") }
         }
     }
 
@@ -40,12 +34,10 @@ android {
             isMinifyEnabled = false
         }
     }
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-
     kotlinOptions {
         jvmTarget = "17"
     }

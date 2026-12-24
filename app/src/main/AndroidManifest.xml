@@ -6,6 +6,7 @@
 
     <application
         android:label="瞭望哨"
+        android:icon="@mipmap/ic_launcher"
         android:theme="@style/Theme.CoDriver"
         android:supportsRtl="true">
         <activity

@@ -1,8 +1,8 @@
-.gradle/
-.idea/
-local.properties
-**/build/
-**/.cxx/
-.kotlin/
+# native 依赖库体积大，不进仓库（见 docs/NCNN_INTEGRATION.md）
 app/src/main/jni/ncnn-*-android-vulkan/
 app/src/main/jni/opencv-mobile-*-android/
+# 构建产物
+build/
+app/build/
+local.properties
+.gradle/
