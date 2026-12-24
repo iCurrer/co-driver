@@ -4,7 +4,7 @@ package com.silas.codriver
  * 瞭望哨警报逻辑核心。
  *
  * 输入是检测器逐帧输出的目标框（归一化坐标 0..1），输出是警报事件。
- * 原则：默认沉默，只报状态变化；等级升级立即报，降级不报；同级有冷却。
+ * 原则：默认沉默，只报状态变化；等级升级立即报，同级有冷却。
  * 纯逻辑、无 Android 依赖，可在 JVM 上用录制好的检测序列回放单测。
  */
 
@@ -24,6 +24,7 @@ data class Detection(
     val lightColor: String? = null,
 ) {
     val centerX get() = (left + right) / 2f
+    val centerY get() = (top + bottom) / 2f
     val width get() = right - left
     val area get() = width * (bottom - top)
 }
@@ -50,17 +51,19 @@ class AlertEngine(
         var lastAlertMs: Long = 0,
     )
 
+    private data class LightState(
+        var lastColor: String? = null,
+        var lastGreenAlertMs: Long = -10_001,
+        var lastSeenMs: Long,
+    )
+
     private val tracks = mutableMapOf<Int, TrackState>()
-    private var lastLightColor: String? = null
-    private var lastGreenAlertMs: Long = -10_001
+    private val lightTracks = mutableMapOf<Int, LightState>()
 
     /** 处理一帧检测，返回本帧应发出的警报（通常为空）。 */
     fun onFrame(detections: List<Detection>, nowMs: Long): List<AlertEvent> {
         val events = mutableListOf<AlertEvent>()
-        val seen = mutableSetOf<Int>()
-
         for (det in detections) {
-            seen += det.trackId
             when (det.cls) {
                 TargetClass.PERSON -> checkPedestrian(det, nowMs)?.let(events::add)
                 TargetClass.CAR -> checkFrontCar(det, nowMs)?.let(events::add)
@@ -69,8 +72,9 @@ class AlertEngine(
             }
         }
 
-        // 清理消失超过 1.5 秒的轨迹，避免 ID 复用串扰
+        // 清理消失超过 1.5 秒的轨迹与信号灯历史，避免 ID 复用串扰。
         tracks.entries.removeAll { nowMs - it.value.lastSeenMs > 1_500 }
+        lightTracks.entries.removeAll { nowMs - it.value.lastSeenMs > 1_500 }
         return events
     }
 
@@ -103,7 +107,7 @@ class AlertEngine(
             (det.centerX > 0.5f && vx < -pedestrianApproachSpeed)
 
         val level = when {
-            inLane && det.bottom > 0.45f -> AlertLevel.URGENT   // 已在车道内且够近
+            inLane && det.bottom > 0.45f -> AlertLevel.URGENT
             inLane || approaching -> AlertLevel.WARNING
             else -> null
         }
@@ -153,11 +157,15 @@ class AlertEngine(
 
     private fun checkLight(det: Detection, nowMs: Long): AlertEvent? {
         val color = det.lightColor ?: return null
-        val prev = lastLightColor
-        lastLightColor = color
-        // 红→绿才提示，且 10 秒内不重复
-        return if (prev == "red" && color == "green" && nowMs - lastGreenAlertMs > 10_000) {
-            lastGreenAlertMs = nowMs
+        val state = lightTracks.getOrPut(det.trackId) { LightState(lastSeenMs = nowMs) }
+        val previousColor = state.lastColor
+        state.lastSeenMs = nowMs
+        state.lastColor = color
+        // 仅当同一盏已跟踪信号灯由红变绿时提示；沿用原有 10 秒冷却。
+        return if (previousColor == "red" && color == "green" &&
+            nowMs - state.lastGreenAlertMs > 10_000
+        ) {
+            state.lastGreenAlertMs = nowMs
             AlertEvent(HazardKind.GREEN_LIGHT, AlertLevel.INFO, det.trackId)
         } else null
     }
