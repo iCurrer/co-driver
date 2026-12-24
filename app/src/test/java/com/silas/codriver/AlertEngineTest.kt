@@ -24,6 +24,7 @@ class AlertEngineTest {
     fun `行人走向车道报警告`() {
         val e = AlertEngine()
         e.onFrame(listOf(person(1, 0.15f)), 0)
+        assertTrue(e.onFrame(listOf(person(1, 0.185f)), 250).isEmpty())
         val events = e.onFrame(listOf(person(1, 0.22f)), 500)
         assertEquals(1, events.size)
         assertEquals(AlertLevel.WARNING, events[0].level)
@@ -31,18 +32,24 @@ class AlertEngineTest {
     }
 
     @Test
-    fun `行人已在车道内报紧急`() {
+    fun `行人移动进入车道后报紧急`() {
         val e = AlertEngine()
-        val events = e.onFrame(listOf(person(1, 0.5f)), 0)
+        assertTrue(e.onFrame(listOf(person(1, 0.47f)), 0).isEmpty())
+        assertTrue(e.onFrame(listOf(person(1, 0.49f)), 250).isEmpty())
+        val events = e.onFrame(listOf(person(1, 0.51f)), 500)
         assertEquals(AlertLevel.URGENT, events.single().level)
     }
 
     @Test
     fun `同级警报冷却期内不重复且到期后恢复`() {
         val e = AlertEngine()
-        e.onFrame(listOf(person(1, 0.5f)), 0)
-        assertTrue(e.onFrame(listOf(person(1, 0.5f)), 500).isEmpty())
-        assertEquals(1, e.onFrame(listOf(person(1, 0.5f)), 3_000).size)
+        val positions = listOf(0.35f, 0.38f, 0.41f, 0.44f, 0.47f, 0.50f, 0.53f, 0.56f, 0.59f)
+        positions.forEachIndexed { index, centerX ->
+            val events = e.onFrame(listOf(person(1, centerX)), index * 500L)
+            if (index == 2) assertEquals(AlertLevel.URGENT, events.single().level)
+            else if (index < positions.lastIndex) assertTrue(events.isEmpty())
+            else assertEquals(AlertLevel.URGENT, events.single().level)
+        }
     }
 
     @Test
@@ -63,7 +70,9 @@ class AlertEngineTest {
     fun `前车快速接近报紧急`() {
         val e = AlertEngine()
         e.onFrame(listOf(car(2, 0.5f, 0.20f)), 0)
-        val events = e.onFrame(listOf(car(2, 0.5f, 0.30f)), 500)
+        assertTrue(e.onFrame(listOf(car(2, 0.5f, 0.30f)), 500).isEmpty())
+        assertTrue(e.onFrame(listOf(car(2, 0.5f, 0.34f)), 700).isEmpty())
+        val events = e.onFrame(listOf(car(2, 0.5f, 0.37f)), 850)
         assertEquals(AlertLevel.URGENT, events.single().level)
         assertEquals(HazardKind.FRONT_CAR, events[0].kind)
     }
